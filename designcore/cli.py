@@ -1,6 +1,6 @@
 import argparse, json, os, sys
-from .core import Document, demo_document, VERSION
-from . import designmd
+from .core import Document, demo_document, VERSION, FRAME_PRESETS
+from . import designmd, autolayout
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="puppy-design", description="小狗设计：本地矢量/白板设计工具")
@@ -31,12 +31,37 @@ def main(argv=None):
     dm.add_argument("action", choices=["import", "export"])
     dm.add_argument("src"); dm.add_argument("dst")
     dm.add_argument("--project", help="import 时要应用到的项目 JSON（默认 src 同目录新建）")
+    ls = sub.add_parser("list", help="列元素 id/类型/文字/位置"); ls.add_argument("file")
+    cn = sub.add_parser("connect", help="绑定箭头连接两元素（移动跟随）")
+    cn.add_argument("file"); cn.add_argument("start"); cn.add_argument("end"); cn.add_argument("out")
+    cn.add_argument("--type", choices=["elbow", "straight"], default="elbow")
+    fr = sub.add_parser("frames", help="画板 list/add/export-svg/export-png")
+    fr.add_argument("action", choices=["list", "add", "export-svg", "export-png"])
+    fr.add_argument("args", nargs="*")
+    fr.add_argument("--preset", default="phone"); fr.add_argument("--x", type=float, default=60)
+    fr.add_argument("--y", type=float, default=60)
+    fx = sub.add_parser("flex", help="Flex 自动布局（换行/对齐/分布）")
+    fx.add_argument("file"); fx.add_argument("out")
+    fx.add_argument("--ids", default="", help="逗号分隔，空=全部非画板元素（按图层序）")
+    fx.add_argument("--direction", choices=["row", "column"], default="row")
+    fx.add_argument("--gap", type=float, default=16); fx.add_argument("--padding", type=float, default=0)
+    fx.add_argument("--align", choices=["start", "center", "end"], default="start")
+    fx.add_argument("--justify", choices=["start", "center", "end", "space-between"], default="start")
+    fx.add_argument("--wrap", action="store_true"); fx.add_argument("--container", type=float)
+    cs = sub.add_parser("css", help="导出 CSS（令牌变量+元素定位）")
+    cs.add_argument("file"); cs.add_argument("out", nargs="?")
     sub.add_parser("audit", help="布局评审：对比度/对齐/间距评分").add_argument("file")
     va = sub.add_parser("variants", help="组件变体 list/insert（状态×尺寸）")
     va.add_argument("action", choices=["list", "insert"]); va.add_argument("args", nargs="*")
     va.add_argument("--x", type=float, default=100); va.add_argument("--y", type=float, default=100)
     pr = sub.add_parser("presets", help="内置设计系统预设 list/apply")
     pr.add_argument("action", choices=["list", "apply"]); pr.add_argument("args", nargs="*")
+    al = sub.add_parser("autolayout", help="Auto Layout 排版全部可见元素后另存（row/col/gap/padding/justify/align/wrap）")
+    al.add_argument("file"); al.add_argument("out")
+    al.add_argument("--direction", default="row", choices=["row","col"]); al.add_argument("--gap", type=float, default=16)
+    al.add_argument("--padding", type=float, default=24); al.add_argument("--width", type=float); al.add_argument("--height", type=float)
+    al.add_argument("--justify", default="start", choices=list(autolayout.JUSTIFY)); al.add_argument("--align", default="start", choices=list(autolayout.ALIGN))
+    al.add_argument("--wrap", action="store_true"); al.add_argument("--css", action="store_true", help="同时打印等价 CSS")
     a = p.parse_args(argv)
     try:
         if a.cmd in (None, "gui"):
@@ -59,7 +84,14 @@ def main(argv=None):
                               "custom_components": list(doc.custom_components),
                               "tokens": doc.tokens,
                               "hidden": sum(1 for e in doc.elements if e.get("hidden")),
-                              "locked": sum(1 for e in doc.elements if e.get("locked"))},
+                              "locked": sum(1 for e in doc.elements if e.get("locked")),
+                              "frames": [{"id": f["id"], "name": f["text"],
+                                          "size": [abs(f["w"]), abs(f["h"])],
+                                          "contents": len(doc.elements_in_frame(f["id"]))}
+                                         for f in doc.frames()],
+                              "bound_arrows": sum(1 for e in doc.elements
+                                                  if e.get("bind_start") or e.get("bind_end")),
+                              "colors": doc.color_usage()},
                              ensure_ascii=False, indent=2))
         elif a.cmd == "export":
             Document.load(a.file).export_svg(a.svg); print("已导出 SVG:", a.svg)
@@ -123,6 +155,47 @@ def main(argv=None):
                 print(f"已解析「{system['name']}」：{len(system['colors'])} 色/"
                       f"{len(system['font_sizes'])} 档字号/间距 {system['spacing']}，"
                       f"应用 {n} 个令牌 -> {a.dst}")
+        elif a.cmd == "list":
+            for e in Document.load(a.file).elements:
+                print(e["id"], e["kind"], f"({e['x']:g},{e['y']:g} {e['w']:g}x{e['h']:g})",
+                      e.get("text") or "")
+        elif a.cmd == "connect":
+            doc = Document.load(a.file)
+            ar = doc.connect(a.start, a.end, a.type); doc.save(a.out)
+            print(f"已连接 {a.start} -> {a.end}（{a.type} 箭头 {ar['id']}，移动跟随）-> {a.out}")
+        elif a.cmd == "frames":
+            if a.action == "list":
+                for k, (label, w, h) in FRAME_PRESETS.items(): print(k, label)
+                if a.args:
+                    for f in Document.load(a.args[0]).frames():
+                        print("画板", f["id"], f["text"], f"{abs(f['w']):g}x{abs(f['h']):g}")
+            elif a.action == "add":
+                doc = Document.load(a.args[0])
+                f = doc.add_frame(a.preset, x=a.x, y=a.y); doc.save(a.args[1])
+                print(f"已加画板 {f['text']}（{f['id']}）-> {a.args[1]}")
+            else:
+                doc = Document.load(a.args[0])
+                if a.action == "export-svg":
+                    doc.export_frame_svg(a.args[1], a.args[2])
+                else:
+                    doc.export_frame_png(a.args[1], a.args[2])
+                print(f"已导出画板 {a.args[1]} -> {a.args[2]}")
+        elif a.cmd == "flex":
+            doc = Document.load(a.file)
+            ids = [i for i in a.ids.split(",") if i] or \
+                [e["id"] for e in doc.elements if e["kind"] != "frame" and not e.get("hidden")]
+            r = doc.flex_layout(ids, direction=a.direction, gap=a.gap, padding=a.padding,
+                                align=a.align, justify=a.justify, wrap=a.wrap,
+                                container_size=a.container)
+            doc.save(a.out)
+            print(f"已 Flex {a.direction} 布局 {len(ids)} 个（{r['lines']} 行/列，"
+                  f"{r['width']:g}x{r['height']:g}）-> {a.out}")
+        elif a.cmd == "css":
+            css = Document.load(a.file).export_css()
+            if a.out:
+                with open(a.out, "w", encoding="utf-8") as f: f.write(css)
+                print("已导出 CSS:", a.out)
+            else: print(css, end="")
         elif a.cmd == "audit":
             r = designmd.audit_document(Document.load(a.file))
             print(f"布局评审 {r['score']}/100（{r['grade']}），{len(r['issues'])} 条问题")
@@ -147,6 +220,15 @@ def main(argv=None):
                 if not system: raise ValueError(f"预设可选 {tuple(designmd.BUILTIN_SYSTEMS)}")
                 n = designmd.apply_design_system(doc, system, recolor=True)
                 doc.save(a.args[2]); print(f"已应用预设 {a.args[1]}（{n} 令牌）-> {a.args[2]}")
+        elif a.cmd == "autolayout":
+            doc = Document.load(a.file)
+            vis = [e for e in doc.elements if not e.get("hidden")]
+            r = autolayout.layout(vis, width=a.width, height=a.height, direction=a.direction,
+                                  gap=a.gap, padding=a.padding, justify=a.justify, align=a.align, wrap=a.wrap)
+            by_id = {e["id"]: e for e in r["elements"]}
+            doc.elements = [by_id.get(e["id"], e) for e in doc.elements]
+            doc.save(a.out); print(f"已 Auto Layout {len(vis)} 元素 {r['width']:.0f}x{r['height']:.0f} {r['lines']} 行 -> {a.out}")
+            if a.css: print(autolayout.to_css(a.direction, a.gap, a.padding, a.justify, a.align, a.wrap))
     except (ValueError, KeyError, OSError, IndexError) as ex:
         print("错误：", ex, file=sys.stderr); return 1
     return 0

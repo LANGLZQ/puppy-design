@@ -3,9 +3,29 @@
 import copy, json, math, uuid
 from xml.sax.saxutils import escape
 
-KINDS = ("rect", "ellipse", "line", "arrow", "text", "pen")
-VERSION = "1.3.0"
+KINDS = ("rect", "ellipse", "line", "arrow", "text", "pen", "frame", "diamond")
+VERSION = "1.4.0"
 ZOOM_LEVELS = (0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0)
+# 画板尺寸预设（学 Figma/Penpot board、Sketch frame、Canva 平台尺寸预设；尺寸为通用规格）
+FRAME_PRESETS = {
+    "phone": ("手机 390×844", 390, 844), "tablet": ("平板 820×1180", 820, 1180),
+    "desktop": ("桌面 1440×900", 1440, 900), "laptop": ("笔记本 1280×800", 1280, 800),
+    "slide": ("幻灯片 1280×720", 1280, 720), "square": ("方形图 1080×1080", 1080, 1080),
+    "story": ("竖屏图 1080×1920", 1080, 1920), "banner": ("横幅 1500×500", 1500, 500),
+    "a4": ("A4 794×1123", 794, 1123),
+}
+def elbow_points(e):
+    """肘形箭头正交折线点（学 Excalidraw/tldraw elbow routing，自写）：
+    主轴方向先走一半再拐弯；退化时返回两端点。"""
+    x, y, x2, y2 = e["x"], e["y"], e["x"] + e["w"], e["y"] + e["h"]
+    if abs(e["w"]) >= abs(e["h"]):
+        mx = (x + x2) / 2; pts = [(x, y), (mx, y), (mx, y2), (x2, y2)]
+    else:
+        my = (y + y2) / 2; pts = [(x, y), (x, my), (x2, my), (x2, y2)]
+    out = []
+    for pt in pts:
+        if not out or pt != out[-1]: out.append(pt)
+    return out
 
 def snap(v, grid=10):
     return float(v) if grid <= 0 else round(v / grid) * grid
@@ -84,7 +104,7 @@ def _tpl(kind, x, y, w, h, text="", stroke="#1f2937", fill="#dbeafe", sw=2, fs=1
     return {"kind": kind, "x": x, "y": y, "w": w, "h": h, "text": text, "points": [],
             "stroke": stroke, "fill": fill, "stroke_width": sw, "font_size": fs,
             "rotation": 0, "group_id": None, "hidden": False, "locked": False,
-            "token_refs": {}}
+            "token_refs": {}, "bind_start": None, "bind_end": None, "arrow_type": "straight"}
 
 BUILTIN_COMPONENTS = {
     "button": {"label": "按钮", "elements": [
@@ -125,7 +145,8 @@ def _normalize(e):
     e.setdefault("stroke_width", 2); e.setdefault("font_size", 18)
     e.setdefault("rotation", 0); e.setdefault("group_id", None)
     e.setdefault("hidden", False); e.setdefault("locked", False)
-    e.setdefault("token_refs", {})
+    e.setdefault("token_refs", {}); e.setdefault("bind_start", None)
+    e.setdefault("bind_end", None); e.setdefault("arrow_type", "straight")
     for k in ("x", "y", "w", "h"): e[k] = float(e.get(k, 0))
     return e
 
@@ -161,7 +182,8 @@ class Document:
               "h": float(h), "text": text, "points": points or [], "stroke": stroke,
               "fill": fill, "stroke_width": stroke_width, "font_size": font_size,
               "rotation": float(rotation) % 360, "group_id": group_id,
-              "hidden": False, "locked": False, "token_refs": {}}
+              "hidden": False, "locked": False, "token_refs": {},
+              "bind_start": None, "bind_end": None, "arrow_type": "straight"}
         if kind == "pen" and el["points"]:
             xs = [p[0] for p in el["points"]]; ys = [p[1] for p in el["points"]]
             el.update(x=min(xs), y=min(ys), w=max(xs)-min(xs), h=max(ys)-min(ys))
@@ -173,11 +195,13 @@ class Document:
     def delete(self, eid):
         self.get(eid); self._push()
         self.elements = [e for e in self.elements if e["id"] != eid]
+        self.sync_bindings()
     def delete_many(self, ids):
         ids = [i for i in ids if any(e["id"] == i for e in self.elements)]
         if not ids: return 0
         self._push(); drop = set(ids)
-        self.elements = [e for e in self.elements if e["id"] not in drop]; return len(ids)
+        self.elements = [e for e in self.elements if e["id"] not in drop]
+        self.sync_bindings(); return len(ids)
     @staticmethod
     def _shift(e, dx, dy):
         e["x"] += dx; e["y"] += dy
@@ -187,23 +211,28 @@ class Document:
         e = self.get(eid); self._push()
         if grid:
             dx = snap(e["x"] + dx, grid) - e["x"]; dy = snap(e["y"] + dy, grid) - e["y"]
-        for t in (self.group_members(e["group_id"]) if e.get("group_id") else [e]):
+        targets = self.group_members(e["group_id"]) if e.get("group_id") else [e]
+        for t in targets + self._frame_contents(targets):
             self._shift(t, dx, dy)
+        self.sync_bindings()
         return e
     def move_many(self, ids, dx, dy):
         els = [self.get(i) for i in ids]; self._push()
-        for e in els: self._shift(e, dx, dy)
+        for e in els + self._frame_contents(els): self._shift(e, dx, dy)
+        self.sync_bindings()
         return els
     def set_text(self, eid, text):
         e = self.get(eid); self._push(); e["text"] = text; return e
 
     # ---- 旋转 ----
     def set_rotation(self, eid, degrees):
-        e = self.get(eid); self._push(); e["rotation"] = float(degrees) % 360; return e
+        e = self.get(eid); self._push(); e["rotation"] = float(degrees) % 360
+        self.sync_bindings(); return e
     def rotate_by(self, ids, delta):
         if isinstance(ids, str): ids = [ids]
         els = [self.get(i) for i in ids]; self._push()
         for e in els: e["rotation"] = (e.get("rotation", 0) + delta) % 360
+        self.sync_bindings()
         return els
 
     # ---- 分组 ----
@@ -233,7 +262,8 @@ class Document:
         members = self.group_members(group_id)
         if not members: raise KeyError(f"组不存在: {group_id}")
         self._push()
-        for e in members: self._shift(e, dx, dy)
+        for e in members + self._frame_contents(members): self._shift(e, dx, dy)
+        self.sync_bindings()
         return members
     def expand_selection(self, ids):
         want = set(ids)
@@ -247,12 +277,19 @@ class Document:
     def paste(self, clipboard, dx=20, dy=20):
         if not clipboard: return []
         self._push(); new = []; group_map = {}
+        id_map = {src.get("id"): _new_id() for src in clipboard}
         for src in clipboard:
-            e = _normalize(copy.deepcopy(src)); e["id"] = _new_id()
+            e = _normalize(copy.deepcopy(src)); e["id"] = id_map[src.get("id")]
+            for key in ("bind_start", "bind_end"):
+                b = e.get(key)
+                if b:
+                    e[key] = ({**b, "id": id_map[b["id"]]}
+                              if b.get("id") in id_map else None)
             if e.get("group_id"):
                 group_map.setdefault(e["group_id"], "g" + _new_id())
                 e["group_id"] = group_map[e["group_id"]]
             self._shift(e, dx, dy); self.elements.append(e); new.append(e)
+        self.sync_bindings()
         return new
     def duplicate(self, ids, dx=20, dy=20):
         return self.paste(self.copy(ids), dx, dy)
@@ -366,6 +403,7 @@ class Document:
             v = sum(e["y"]+e["h"]/2 for e in els)/len(els)
             for e in els: self._shift(e, 0, v - (e["y"]+e["h"]/2))
         else: raise ValueError(f"未知对齐方式 {mode}")
+        self.sync_bindings()
         return els
 
 
@@ -421,6 +459,7 @@ class Document:
                 xs = [p[0] for p in e["points"]]; ys = [p[1] for p in e["points"]]
                 e.update(x=min(xs), y=min(ys),
                          w=max(xs)-min(xs), h=max(ys)-min(ys))
+        self.sync_bindings()
         return els
     def distribute(self, ids, axis="x", gap=None):
         """等距均布（学 Figma Auto Layout / draw.io distribute）：
@@ -440,6 +479,7 @@ class Document:
             d = cur - e[pos]
             self._shift(e, d if axis == "x" else 0, d if axis == "y" else 0)
             cur += abs(e[size]) + gap
+        self.sync_bindings()
         return gap
     def arrange_grid(self, ids, cols=3, gap_x=24, gap_y=24):
         """网格整理（学 Figma Grid Layout 基础）：等大单元格行优先排列。"""
@@ -454,6 +494,7 @@ class Document:
             tx = ox + (i % cols) * (cell_w + gap_x)
             ty = oy + (i // cols) * (cell_h + gap_y)
             self._shift(e, tx - e["x"], ty - e["y"])
+        self.sync_bindings()
         return els
     # 设计令牌（学 Penpot/Figma Variables + DTCG 2025.10 格式思路，自写）
     @staticmethod
@@ -526,6 +567,233 @@ class Document:
                     if ref == name: e[prop] = value
         return len(flat)
 
+    # ---- v1.4：箭头绑定/肘形、画板、Flex 布局、CSS 检查 ----
+    def _anchor_point(self, target, anchor):
+        ax, ay = anchor
+        x0 = min(target["x"], target["x"]+target["w"])
+        y0 = min(target["y"], target["y"]+target["h"])
+        px, py = x0 + ax*abs(target["w"]), y0 + ay*abs(target["h"])
+        deg = target.get("rotation", 0) or 0
+        if deg % 360:
+            cx, cy = element_center(target)
+            px, py = rotate_point(px, py, cx, cy, deg)
+        return px, py
+    def sync_bindings(self):
+        """绑定端点跟随目标（学 Excalidraw/tldraw arrow binding）；
+        目标已删则解绑但保留当前端点，不让箭头跳走。"""
+        by_id = {e["id"]: e for e in self.elements}
+        for e in self.elements:
+            if e["kind"] not in ("arrow", "line"): continue
+            sx, sy, ex, ey = e["x"], e["y"], e["x"]+e["w"], e["y"]+e["h"]
+            for key, is_start in (("bind_start", True), ("bind_end", False)):
+                b = e.get(key)
+                if not b: continue
+                t = by_id.get(b.get("id"))
+                if t is None or t is e:
+                    e[key] = None; continue
+                px, py = self._anchor_point(t, (b.get("ax", .5), b.get("ay", .5)))
+                if is_start: sx, sy = px, py
+                else: ex, ey = px, py
+            e["x"], e["y"], e["w"], e["h"] = sx, sy, ex-sx, ey-sy
+    @staticmethod
+    def _check_anchor(a):
+        if a is None: return (0.5, 0.5)
+        ax, ay = float(a[0]), float(a[1])
+        if not (0 <= ax <= 1 and 0 <= ay <= 1):
+            raise ValueError("锚点须在 0-1 之间（相对目标包围盒）")
+        return ax, ay
+    def bind_arrow(self, arrow_id, start_id=None, end_id=None,
+                   start_anchor=(1, .5), end_anchor=(0, .5), arrow_type=None):
+        e = self.get(arrow_id)
+        if e["kind"] not in ("arrow", "line"):
+            raise ValueError("只有箭头/直线可绑定")
+        if arrow_type is not None and arrow_type not in ("straight", "elbow"):
+            raise ValueError("arrow_type 只能是 straight/elbow")
+        binds = {}
+        for key, tid, anch in (("bind_start", start_id, start_anchor),
+                               ("bind_end", end_id, end_anchor)):
+            if tid is None: continue
+            if tid == arrow_id: raise ValueError("箭头不能绑定自己")
+            self.get(tid)
+            ax, ay = self._check_anchor(anch)
+            binds[key] = {"id": tid, "ax": ax, "ay": ay}
+        if not binds and arrow_type is None:
+            raise ValueError("至少给 start_id 或 end_id")
+        self._push(); e.update(binds)
+        if arrow_type: e["arrow_type"] = arrow_type
+        self.sync_bindings(); return e
+    def unbind_arrow(self, arrow_id, which="both"):
+        e = self.get(arrow_id)
+        if which not in ("start", "end", "both"):
+            raise ValueError("which 只能是 start/end/both")
+        self._push()
+        if which in ("start", "both"): e["bind_start"] = None
+        if which in ("end", "both"): e["bind_end"] = None
+        return e
+    def connect(self, start_id, end_id, arrow_type="elbow", text=""):
+        """一键连接两元素（流程图）：自动选相对锚点，移动任一端箭头跟随。"""
+        if arrow_type not in ("straight", "elbow"):
+            raise ValueError("arrow_type 只能是 straight/elbow")
+        a, b = self.get(start_id), self.get(end_id)
+        if start_id == end_id: raise ValueError("不能连接元素到自己")
+        acx, acy = element_center(a); bcx, bcy = element_center(b)
+        if abs(bcx-acx) >= abs(bcy-acy):
+            sa, ea = ((1, .5), (0, .5)) if bcx >= acx else ((0, .5), (1, .5))
+        else:
+            sa, ea = ((.5, 1), (.5, 0)) if bcy >= acy else ((.5, 0), (.5, 1))
+        arrow = self.add("arrow", acx, acy, bcx-acx, bcy-acy, text=text, fill="none")
+        arrow["bind_start"] = {"id": start_id, "ax": sa[0], "ay": sa[1]}
+        arrow["bind_end"] = {"id": end_id, "ax": ea[0], "ay": ea[1]}
+        arrow["arrow_type"] = arrow_type
+        self.sync_bindings(); return arrow
+    def add_frame(self, preset=None, x=60, y=60, w=None, h=None, name=None):
+        """画板（学 Figma frame/Penpot board/Sketch frame/Canva 尺寸预设）。"""
+        if preset is not None:
+            if preset not in FRAME_PRESETS:
+                raise ValueError(f"画板预设可选 {tuple(FRAME_PRESETS)}")
+            label, pw, ph = FRAME_PRESETS[preset]
+            w = pw if w is None else w; h = ph if h is None else h
+            name = name or label
+        w = 800 if w is None else w; h = 600 if h is None else h
+        if w <= 0 or h <= 0: raise ValueError("画板宽高须为正")
+        el = self.add("frame", x, y, w, h, text=name or "画板",
+                      stroke="#9ca3af", fill="#ffffff", stroke_width=1, font_size=14)
+        self.elements.remove(el); self.elements.insert(0, el)  # 画板置底不盖内容
+        return el
+    def frames(self):
+        return [e for e in self.elements if e["kind"] == "frame"]
+    def elements_in_frame(self, frame_id):
+        f = self.get(frame_id)
+        if f["kind"] != "frame": raise ValueError("目标不是画板")
+        x0, y0 = min(f["x"], f["x"]+f["w"]), min(f["y"], f["y"]+f["h"])
+        x1, y1 = x0+abs(f["w"]), y0+abs(f["h"])
+        out = []
+        for e in self.elements:
+            if e is f or e["kind"] == "frame": continue
+            cx, cy = element_center(e)
+            if x0 <= cx <= x1 and y0 <= cy <= y1: out.append(e)
+        return out
+    def _frame_contents(self, els):
+        extra = []
+        for e in els:
+            if e["kind"] == "frame":
+                extra += [c for c in self.elements_in_frame(e["id"])
+                          if c not in els and c not in extra]
+        return extra
+    def flex_layout(self, ids, direction="row", gap=16, padding=0,
+                    align="start", justify="start", wrap=False,
+                    container_size=None, origin=None):
+        """Flex 自动布局（学 Penpot Flex/Figma Auto Layout/Sketch Stacks）：
+        按给定顺序排布，支持换行、交叉轴对齐、主轴分布与内边距。
+        与均布/网格不同：顺序即布局顺序，尺寸不一也能对齐。"""
+        if direction not in ("row", "column"):
+            raise ValueError("direction 只能是 row/column")
+        if align not in ("start", "center", "end"):
+            raise ValueError("align 只能是 start/center/end")
+        if justify not in ("start", "center", "end", "space-between"):
+            raise ValueError("justify 只能是 start/center/end/space-between")
+        if gap < 0 or padding < 0: raise ValueError("gap/padding 不能为负")
+        els = [self.get(i) for i in dict.fromkeys(ids)]
+        if not els: raise ValueError("没有选中元素，无法布局")
+        row = direction == "row"
+        def main(e): return abs(e["w"] if row else e["h"])
+        def cross(e): return abs(e["h"] if row else e["w"])
+        ox, oy = origin if origin else (
+            min(min(e["x"], e["x"]+e["w"]) for e in els),
+            min(min(e["y"], e["y"]+e["h"]) for e in els))
+        inner = None
+        if container_size is not None:
+            inner = float(container_size) - 2*padding
+            if inner <= 0: raise ValueError("container_size 须大于两倍 padding")
+        lines, cur, cur_main = [], [], 0.0
+        for e in els:
+            need = main(e) if not cur else cur_main + gap + main(e)
+            if wrap and inner is not None and cur and need > inner:
+                lines.append(cur); cur, cur_main = [e], main(e)
+            else:
+                cur.append(e); cur_main = need
+        if cur: lines.append(cur)
+        self._push()
+        cross_pos = (oy if row else ox) + padding
+        total_cross = 0.0; max_main = 0.0
+        for line in lines:
+            line_main = sum(main(e) for e in line) + gap*(len(line)-1)
+            line_cross = max(cross(e) for e in line)
+            avail = inner if inner is not None else line_main
+            extra = max(0.0, avail - line_main)
+            if justify == "center": start_off, add_gap = extra/2, 0.0
+            elif justify == "end": start_off, add_gap = extra, 0.0
+            elif justify == "space-between" and len(line) > 1:
+                start_off, add_gap = 0.0, extra/(len(line)-1)
+            else: start_off, add_gap = 0.0, 0.0
+            pos = (ox if row else oy) + padding + start_off
+            for e in line:
+                off = {"start": 0.0, "center": (line_cross-cross(e))/2,
+                       "end": line_cross-cross(e)}[align]
+                tx = pos if row else cross_pos + off
+                ty = cross_pos + off if row else pos
+                mx = min(e["x"], e["x"]+e["w"]); my = min(e["y"], e["y"]+e["h"])
+                self._shift(e, tx-mx, ty-my)
+                pos += main(e) + gap + add_gap
+            cross_pos += line_cross + gap
+            total_cross += line_cross + gap
+            max_main = max(max_main, line_main)
+        self.sync_bindings()
+        used_cross = total_cross - gap + 2*padding if lines else 2*padding
+        used_main = (container_size if container_size is not None
+                     else max_main + 2*padding)
+        return {"lines": len(lines),
+                "width": used_main if row else used_cross,
+                "height": used_cross if row else used_main}
+    def color_usage(self):
+        """全图颜色清单（学 Sketch selection colors）：fill/stroke 计数。"""
+        from collections import Counter
+        c = Counter()
+        for e in self.elements:
+            if e.get("hidden"): continue
+            for k in ("fill", "stroke"):
+                v = (e.get(k) or "").lower()
+                if v and v != "none": c[v] += 1
+        return dict(c.most_common())
+    def export_css(self):
+        """CSS 检查导出（学 Penpot Inspect/Lunacy/Sketch Copy CSS，自写）：
+        令牌进 :root 变量，元素绝对定位类名 el-<id>。"""
+        lines = ["/* puppy-design CSS 导出（本地生成，无外部资源） */", ":root {"]
+        for name in sorted(self.tokens):
+            v = self.tokens[name]
+            if isinstance(v, (int, float)): v = f"{v:g}px"
+            lines.append(f"  --{name.replace('.', '-')}: {v};")
+        lines += ["}", f".canvas {{ position: relative; width: {self.width}px; "
+                  f"height: {self.height}px; background: {self.background}; "
+                  f"overflow: hidden; font-family: sans-serif; }}"]
+        for e in self.elements:
+            if e.get("hidden"): continue
+            x = min(e["x"], e["x"]+e["w"]); y = min(e["y"], e["y"]+e["h"])
+            props = ["position: absolute", f"left: {x:g}px", f"top: {y:g}px",
+                     f"width: {abs(e['w']):g}px", f"height: {abs(e['h']):g}px",
+                     f"font-size: {e['font_size']:g}px"]
+            if e["kind"] in ("rect", "ellipse", "diamond", "frame"):
+                fill = e["fill"] if e["fill"] != "none" else "transparent"
+                props.append(f"background: {fill}")
+                style = "dashed" if e["kind"] == "frame" else "solid"
+                props.append(f"border: {e['stroke_width']:g}px {style} {e['stroke']}")
+                props.append("box-sizing: border-box")
+                if e["kind"] == "ellipse": props.append("border-radius: 50%")
+                elif e["kind"] == "rect": props.append("border-radius: 6px")
+                elif e["kind"] == "diamond":
+                    props.append("clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%)")
+                elif e["kind"] == "frame": props.append("overflow: hidden")
+            elif e["kind"] == "text":
+                props.append(f"color: {e['stroke']}")
+            else:
+                props.append(f"/* {e['kind']} 仅导出包围盒，线条请用 SVG */")
+                props.append(f"color: {e['stroke']}")
+            deg = e.get("rotation", 0) or 0
+            if deg % 360: props.append(f"transform: rotate({deg:g}deg)")
+            label = (e.get("text") or e["kind"]).replace("*/", "")[:30]
+            lines.append(f".el-{e['id']} {{ /* {label} */ " + "; ".join(props) + "; }")
+        return "\n".join(lines) + "\n"
+
     # ---- 持久化/SVG/PNG ----
     def to_dict(self):
         return {"format": "puppy-design", "version": VERSION, "name": self.name,
@@ -549,13 +817,16 @@ class Document:
     @classmethod
     def load(cls, path):
         with open(path, encoding="utf-8") as f: return cls.from_dict(json.load(f))
-    def to_svg(self):
-        out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.width}" height="{self.height}" '
-               f'viewBox="0 0 {self.width} {self.height}">',
-               f'<rect width="100%" height="100%" fill="{escape(self.background)}"/>',
+    def to_svg(self, _els=None, _vb=None, _w=None, _h=None):
+        W = _w if _w is not None else self.width
+        H = _h if _h is not None else self.height
+        vb = _vb or f"0 0 {self.width} {self.height}"
+        out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W:g}" height="{H:g}" '
+               f'viewBox="{vb}">',
+               f'<rect x="{vb.split()[0]}" y="{vb.split()[1]}" width="{W:g}" height="{H:g}" fill="{escape(self.background)}"/>',
                '<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">'
                '<path d="M0,0 L8,3 L0,6 Z" fill="context-stroke"/></marker></defs>']
-        for e in self.elements:
+        for e in (self.elements if _els is None else _els):
             if e.get("hidden"): continue
             s, fl, sw = escape(e["stroke"]), escape(e["fill"]), e["stroke_width"]
             x, y, w, h = e["x"], e["y"], e["w"], e["h"]; parts = []
@@ -563,9 +834,20 @@ class Document:
                 parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" fill="{fl}" stroke="{s}" stroke-width="{sw}"/>')
             elif e["kind"] == "ellipse":
                 parts.append(f'<ellipse cx="{x+w/2}" cy="{y+h/2}" rx="{abs(w)/2}" ry="{abs(h)/2}" fill="{fl}" stroke="{s}" stroke-width="{sw}"/>')
+            elif e["kind"] == "frame":
+                parts.append(f'<rect x="{x}" y="{y}" width="{abs(w)}" height="{abs(h)}" fill="{fl}" stroke="{s}" stroke-width="{sw}" stroke-dasharray="8 5"/>')
+                if e["text"]:
+                    parts.append(f'<text x="{x}" y="{y-6}" font-size="{e["font_size"]}" fill="{s}" font-family="sans-serif">{escape(e["text"])}</text>')
+            elif e["kind"] == "diamond":
+                pts = f"{x+w/2},{y} {x+w},{y+h/2} {x+w/2},{y+h} {x},{y+h/2}"
+                parts.append(f'<polygon points="{pts}" fill="{fl}" stroke="{s}" stroke-width="{sw}"/>')
             elif e["kind"] in ("line", "arrow"):
                 marker = ' marker-end="url(#arrow)"' if e["kind"] == "arrow" else ""
-                parts.append(f'<line x1="{x}" y1="{y}" x2="{x+w}" y2="{y+h}" stroke="{s}" stroke-width="{sw}"{marker}/>')
+                if e.get("arrow_type") == "elbow":
+                    pts = " ".join(f"{px:g},{py:g}" for px, py in elbow_points(e))
+                    parts.append(f'<polyline points="{pts}" fill="none" stroke="{s}" stroke-width="{sw}"{marker}/>')
+                else:
+                    parts.append(f'<line x1="{x}" y1="{y}" x2="{x+w}" y2="{y+h}" stroke="{s}" stroke-width="{sw}"{marker}/>')
             elif e["kind"] == "text":
                 parts.append(f'<text x="{x}" y="{y+e["font_size"]}" font-size="{e["font_size"]}" fill="{s}" '
                              f'font-family="sans-serif">{escape(e["text"])}</text>')
@@ -573,7 +855,7 @@ class Document:
                 pts = " ".join(f"{p[0]},{p[1]}" for p in e["points"])
                 parts.append(f'<polyline points="{pts}" fill="none" stroke="{s}" stroke-width="{sw}" '
                              f'stroke-linecap="round" stroke-linejoin="round"/>')
-            if e["kind"] in ("rect", "ellipse") and e["text"]:
+            if e["kind"] in ("rect", "ellipse", "diamond") and e["text"]:
                 parts.append(f'<text x="{x+w/2}" y="{y+h/2}" font-size="{e["font_size"]}" fill="{s}" '
                              f'text-anchor="middle" dominant-baseline="middle" font-family="sans-serif">{escape(e["text"])}</text>')
             deg = e.get("rotation", 0) or 0
@@ -589,13 +871,34 @@ class Document:
     def export_png(self, path, scale=1.0):
         from .png_export import export_png
         return export_png(self, path, scale=scale)
+    def frame_svg(self, frame_id):
+        f = self.get(frame_id)
+        if f["kind"] != "frame": raise ValueError("目标不是画板")
+        x0, y0 = min(f["x"], f["x"]+f["w"]), min(f["y"], f["y"]+f["h"])
+        return self.to_svg(_els=self.elements_in_frame(frame_id),
+                           _vb=f"{x0:g} {y0:g} {abs(f['w']):g} {abs(f['h']):g}",
+                           _w=abs(f["w"]), _h=abs(f["h"]))
+    def export_frame_svg(self, frame_id, path):
+        with open(path, "w", encoding="utf-8") as fh: fh.write(self.frame_svg(frame_id))
+        return path
+    def export_frame_png(self, frame_id, path, scale=1.0):
+        f = self.get(frame_id)
+        if f["kind"] != "frame": raise ValueError("目标不是画板")
+        x0, y0 = min(f["x"], f["x"]+f["w"]), min(f["y"], f["y"]+f["h"])
+        tmp = Document(f.get("text") or "画板", int(abs(f["w"])), int(abs(f["h"])),
+                       f["fill"] if f["fill"] != "none" else self.background)
+        for e in self.elements_in_frame(frame_id):
+            c = _normalize(copy.deepcopy(e)); self._shift(c, -x0, -y0)
+            c["bind_start"] = c["bind_end"] = None
+            tmp.elements.append(c)
+        return tmp.export_png(path, scale=scale)
 
 def demo_document():
     d = Document("示例流程图")
     d.add("rect", 80, 80, 200, 90, text="开始")
     d.add("ellipse", 420, 80, 200, 90, text="处理", fill="#fef3c7")
-    d.add("arrow", 280, 125, 140, 0)
-    d.add("text", 80, 230, 300, 30, text="小狗设计 v1.2 示例", fill="none")
+    d.connect(d.elements[0]["id"], d.elements[1]["id"], "elbow")
+    d.add("text", 80, 230, 300, 30, text="小狗设计 v1.4 示例（箭头绑定+肘形）", fill="none")
     d.add("pen", points=[[80, 300], [160, 340], [240, 300], [320, 340]], fill="none")
     d.insert_component("button", 80, 400)
     r = d.add("rect", 420, 400, 160, 80, text="旋转我", fill="#dcfce7", rotation=15)

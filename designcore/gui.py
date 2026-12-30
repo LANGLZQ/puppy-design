@@ -7,11 +7,11 @@ from .core import (Document, Viewport, demo_document, minimap_layout,
                    rotate_point, element_center)
 
 TOOLS = [("select", "选择"), ("pan", "平移"), ("rect", "矩形"), ("ellipse", "椭圆"),
-         ("line", "直线"), ("arrow", "箭头"), ("text", "文本"), ("pen", "手绘")]
+         ("diamond", "菱形"), ("line", "直线"), ("arrow", "箭头"), ("text", "文本"), ("pen", "手绘")]
 
 class App:
     def __init__(self, root):
-        self.root = root; root.title("小狗设计 puppy-design v1.3.0")
+        self.root = root; root.title("小狗设计 puppy-design v1.4.0")
         root.geometry("1160x780"); root.configure(bg="#f3f4f6")
         self.doc = demo_document(); self.tool = "select"
         self.view = Viewport(); self.selected_ids = []; self.clipboard = []
@@ -51,6 +51,11 @@ class App:
         tk.Button(bar2, text="导出DESIGN.md", command=self.export_designmd, relief="flat", padx=8).pack(side="left", padx=2)
         tk.Button(bar2, text="导入DESIGN.md", command=self.import_designmd, relief="flat", padx=8).pack(side="left", padx=2)
         tk.Button(bar2, text="插入变体", command=self.insert_variant_gui, relief="flat", padx=8).pack(side="left", padx=2)
+        tk.Button(bar2, text="连接选中", command=self.connect_sel, relief="flat", padx=8).pack(side="left", padx=2)
+        tk.Button(bar2, text="Flex横排", command=lambda: self.flex_sel("row"), relief="flat", padx=8).pack(side="left", padx=2)
+        tk.Button(bar2, text="Flex竖排", command=lambda: self.flex_sel("column"), relief="flat", padx=8).pack(side="left", padx=2)
+        tk.Button(bar2, text="加画板", command=self.add_frame_gui, relief="flat", padx=8).pack(side="left", padx=2)
+        tk.Button(bar2, text="导出CSS", command=self.export_css_gui, relief="flat", padx=8).pack(side="left", padx=2)
         tk.Label(bar2, text=" | 缩放：", bg="#ffffff").pack(side="left")
         tk.Button(bar2, text="－", command=lambda: self.zoom_step(-1), relief="flat", padx=8).pack(side="left")
         self.zoom_label = tk.Label(bar2, text="100%", bg="#ffffff", width=6); self.zoom_label.pack(side="left")
@@ -148,10 +153,25 @@ class App:
                 pts = self._rot_pts(e, [(x+w/2 + w/2*math.cos(t), y+h/2 + h/2*math.sin(t))
                                         for t in [i * math.pi / 18 for i in range(36)]])
                 c.create_polygon([v for p in pts for v in p], fill=e["fill"], outline=outline, width=width, smooth=True)
+            elif e["kind"] == "frame":
+                pts = self._rot_pts(e, [(x, y), (x+w, y), (x+w, y+h), (x, y+h)])
+                c.create_polygon([v for p in pts for v in p], fill=e["fill"],
+                                 outline=outline, width=width, dash=(8, 5))
+                (ax, ay), = self._rot_pts(e, [(x, y-8)])
+                c.create_text(ax, ay, text=e["text"], anchor="sw", fill=e["stroke"], font=("", fs))
+            elif e["kind"] == "diamond":
+                pts = self._rot_pts(e, [(x+w/2, y), (x+w, y+h/2), (x+w/2, y+h), (x, y+h/2)])
+                c.create_polygon([v for p in pts for v in p], fill=e["fill"], outline=outline, width=width)
             elif e["kind"] in ("line", "arrow"):
-                (ax, ay), (bx, by) = self._rot_pts(e, [(x, y), (x+w, y+h)])
-                c.create_line(ax, ay, bx, by, fill=outline, width=width,
-                              arrow="last" if e["kind"] == "arrow" else None)
+                if e.get("arrow_type") == "elbow":
+                    from .core import elbow_points
+                    pts = self._rot_pts(e, elbow_points(e))
+                    c.create_line([v for p in pts for v in p], fill=outline, width=width,
+                                  arrow="last" if e["kind"] == "arrow" else None)
+                else:
+                    (ax, ay), (bx, by) = self._rot_pts(e, [(x, y), (x+w, y+h)])
+                    c.create_line(ax, ay, bx, by, fill=outline, width=width,
+                                  arrow="last" if e["kind"] == "arrow" else None)
             elif e["kind"] == "text":
                 (ax, ay), = self._rot_pts(e, [(x, y)])
                 c.create_text(ax, ay, text=e["text"], anchor="nw", fill=outline,
@@ -159,7 +179,7 @@ class App:
             elif e["kind"] == "pen" and len(e["points"]) > 1:
                 pts = self._rot_pts(e, [(p[0], p[1]) for p in e["points"]])
                 c.create_line([v for p in pts for v in p], fill=outline, width=width, smooth=True)
-            if e["kind"] in ("rect", "ellipse") and e["text"]:
+            if e["kind"] in ("rect", "ellipse", "diamond") and e["text"]:
                 (ax, ay), = self._rot_pts(e, [(x+w/2, y+h/2)])
                 c.create_text(ax, ay, text=e["text"], fill=e["stroke"], font=("", fs), angle=-deg)
 
@@ -224,9 +244,10 @@ class App:
             if dx or dy:
                 if not self._drag_pushed:
                     self.doc.push_history(); self._drag_pushed = True
-                for eid in self.selected_ids:
-                    e = self.doc.get(eid)
+                sel = [self.doc.get(i) for i in self.selected_ids]
+                for e in sel + self.doc._frame_contents(sel):
                     if not e.get("locked"): Document._shift(e, dx, dy)
+                self.doc.sync_bindings()
                 self.drag_last = (cx, cy); self.redraw()
             return
         if self.tool == "pen" and self.start:
@@ -246,7 +267,7 @@ class App:
         else:
             w, h = cx - x0, cy - y0
             if abs(w) < 4 and abs(h) < 4: w, h = 140, 90
-            if self.tool in ("rect", "ellipse"):
+            if self.tool in ("rect", "ellipse", "diamond"):
                 x, y, w, h = min(x0, x0+w), min(y0, y0+h), abs(w), abs(h)
                 t = simpledialog.askstring("标签", "形状文字（可留空）：", parent=self.root) or ""
                 el = self.doc.add(self.tool, x, y, w, h, text=t)
@@ -365,6 +386,38 @@ class App:
         self.selected_ids = ids; self.redraw()
         self.status.configure(text=f"找到 {len(ids)} 个匹配元素" if ids
                               else "没找到匹配文字")
+    def connect_sel(self):
+        ids = [i for i in self.selected_ids
+               if self.doc.get(i)["kind"] not in ("arrow", "line", "frame")]
+        if len(ids) != 2:
+            self.status.configure(text="连接需 Shift+点击选中恰好 2 个元素"); return
+        ar = self.doc.connect(ids[0], ids[1], "elbow")
+        self.selected_ids = [ar["id"]]; self.redraw()
+        self.status.configure(text="已用肘形箭头绑定连接（移动任一端箭头跟随）")
+    def flex_sel(self, direction):
+        ids = [i for i in self.selected_ids if self.doc.get(i)["kind"] != "frame"]
+        if len(ids) < 2:
+            self.status.configure(text="Flex 需 Shift+点击选中至少 2 个元素"); return
+        r = self.doc.flex_layout(ids, direction=direction, gap=16, align="center")
+        self.redraw()
+        self.status.configure(text=f"已 Flex {'横排' if direction=='row' else '竖排'} {len(ids)} 个（{r['width']:g}x{r['height']:g}）")
+    def add_frame_gui(self):
+        from .core import FRAME_PRESETS
+        preset = simpledialog.askstring(
+            "加画板", "预设 " + "/".join(FRAME_PRESETS) + "：",
+            initialvalue="phone", parent=self.root)
+        if not preset: return
+        try:
+            f = self.doc.add_frame(preset.strip(), x=60, y=60)
+        except ValueError as ex:
+            messagebox.showerror("加画板失败", str(ex)); return
+        self.selected_ids = [f["id"]]; self.redraw()
+        self.status.configure(text=f"已加画板 {f['text']}（拖动画板带内容一起走）")
+    def export_css_gui(self):
+        p = filedialog.asksaveasfilename(defaultextension=".css", filetypes=[("CSS", "*.css")])
+        if p:
+            with open(p, "w", encoding="utf-8") as f: f.write(self.doc.export_css())
+            self.status.configure(text=f"已导出 CSS {p}")
     def audit_doc(self):
         from .designmd import audit_document
         r = audit_document(self.doc)

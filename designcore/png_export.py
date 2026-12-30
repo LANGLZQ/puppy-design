@@ -2,7 +2,7 @@
 诚实短板：无字体引擎，文本不渲染字形——文本元素画虚线占位框，形状标签不画。
 要带文字的图请用 SVG 导出。自己写的实现。"""
 import math, struct, zlib
-from .core import rotate_point, rotated_bbox, element_center
+from .core import rotate_point, rotated_bbox, element_center, elbow_points
 
 MAX_DIM = 4000
 
@@ -52,9 +52,13 @@ def _draw_filled(raster, e, scale):
         for px in range(max(0, int(bx * scale) - 2), min(raster.w, int((bx + bw) * scale) + 3)):
             lx, ly = (px + 0.5) / scale, (py + 0.5) / scale
             if deg % 360: lx, ly = rotate_point(lx, ly, cx, cy, -deg)
-            if e["kind"] == "rect":
+            if e["kind"] in ("rect", "frame"):
                 if not (x0 <= lx <= x0 + w and y0 <= ly <= y0 + h): continue
                 edge = min(lx - x0, x0 + w - lx, ly - y0, y0 + h - ly) * scale < sw
+            elif e["kind"] == "diamond":
+                v = abs(lx - cx) / (w / 2) + abs(ly - cy) / (h / 2)
+                if v > 1: continue
+                edge = v > 1 - sw / max(1.0, min(w, h) / 2 * scale)
             else:  # ellipse
                 rx, ry = w / 2, h / 2
                 v = ((lx - cx) / rx) ** 2 + ((ly - cy) / ry) ** 2
@@ -82,11 +86,17 @@ def render(doc, scale=1.0):
         stroke = parse_color(e["stroke"]) or (31, 41, 55)
         sw = max(1.0, e["stroke_width"] * scale)
         kind = e["kind"]
-        if kind in ("rect", "ellipse"):
+        if kind in ("rect", "ellipse", "frame", "diamond"):
             _draw_filled(r, e, scale)
         elif kind in ("line", "arrow"):
-            ax, ay = _rot(e, e["x"], e["y"]); bx, by = _rot(e, e["x"] + e["w"], e["y"] + e["h"])
-            r.line(ax * scale, ay * scale, bx * scale, by * scale, sw, stroke)
+            if e.get("arrow_type") == "elbow":
+                pts = [_rot(e, px, py) for px, py in elbow_points(e)]
+                for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                    r.line(ax * scale, ay * scale, bx * scale, by * scale, sw, stroke)
+                ax, ay = pts[-2] if len(pts) > 1 else pts[0]; bx, by = pts[-1]
+            else:
+                ax, ay = _rot(e, e["x"], e["y"]); bx, by = _rot(e, e["x"] + e["w"], e["y"] + e["h"])
+                r.line(ax * scale, ay * scale, bx * scale, by * scale, sw, stroke)
             if kind == "arrow":
                 ang = math.atan2(by - ay, bx - ax); size = 14
                 for da in (math.radians(155), math.radians(-155)):
