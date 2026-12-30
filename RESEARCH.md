@@ -75,3 +75,31 @@ hallmark（Nutlope，MIT，audit/redesign/study 三动词、Floor/Reflex/Finish
 替代）；复制 134 份品牌 DESIGN.md（品牌资产/不偷，预设全部原创）；浏览器渲染
 评审（tkinter 画布无 DOM，改几何/颜色可计算检查）；主组件实例联动（仍未做）。
 许可证：思路借鉴，代码与预设全部自写，未复制上述项目代码/文档/品牌色板。
+
+## 本轮 2026-12-23 晚（助手五）
+搜：Figma(Auto Layout/约束/变量/变体)、Penpot(Flex/Grid/令牌,MPL)、Excalidraw(白板)、tldraw、Lunacy、Pixso、Onlook、Graphite/Inkscape、GitHub figcraft/open-pencil/design-forge(Auto Layout→flexbox映射/Hug-Fill-Fixed/约束)。
+抽优点落地（自写）：autolayout引擎 row/col+gap+padding+justify(space-between/around)+align(stretch)+wrap+hug/fill、约束缩放(left/right/center/stretch/scale)、等价CSS导出；CLI autolayout。
+不学：协作云/付费席位。短板：非容器嵌套树，排的是选中/可见元素平铺。
+
+---
+# v1.4.0 调研（2026-12-23 晚轮，browser.search 多轮实查，只学思路不抄代码）
+搜了：Figma（Auto Layout 向 CSS 靠拢、frame、Variables）、Penpot 2.20
+（GitHub penpot/penpot、Flex/Grid 布局指南、board 容器、令牌 API）、
+Excalidraw（GitHub excalidraw/excalidraw：arrow binding 跟随形状、elbow
+肘形箭头、frames 单独导出、菱形流程图）、tldraw（GitHub tldraw/tldraw
+bindings 文档：归一化锚点、删目标解绑、复制时绑定随复制、多页/frame）、
+Canva（平台尺寸预设模板、frame 导出）、Sketch 2026.4 Ghent（component
+variants、sections 超级画板、selection colors、Copy CSS inspect）、
+Lunacy/Graphite/Inkscape/OpenPencil 横评（CSS/SVG 代码导出、布尔/贝塞尔、
+本地优先）。助手五同轮另搜 Pixso/Onlook/figcraft 等并落地 autolayout 引擎。
+| 对象 | 抽的优点 | 落地 |
+|---|---|---|
+| Excalidraw/tldraw | 箭头绑定归一化锚点、移动跟随、肘形正交路由、删目标不跳走、复制绑定重映射 | bind_start/bind_end+sync_bindings 全操作钩子、connect 一键连接、elbow_points，SVG/PNG/GUI 同步 |
+| Figma/Penpot/Sketch/Canva | frame/board 容器、设备/平台尺寸预设、单画板导出、拖动画板带内容 | frame 元素+9 种预设（手机/平板/桌面/幻灯片/方形/竖屏/横幅/A4）、置底不盖内容、单板 SVG/PNG 裁剪导出 |
+| Penpot Flex/Figma Auto Layout/Sketch Stacks | 顺序排布、换行、交叉轴对齐、主轴分布、padding | 文档内 flex_layout（带绑定同步，GUI/CLI flex）；与助手五 autolayout 引擎（hug/fill/stretch/约束）互补并存 |
+| Penpot Inspect/Lunacy/Sketch | Copy CSS、selection colors | export_css（令牌 :root 变量+元素定位类）、color_usage，CLI css/list、info 带画板/绑定/颜色 |
+| Excalidraw/tldraw geo | 菱形流程图形状 | diamond 元素（SVG polygon/PNG 填充/GUI 工具/CSS clip-path） |
+没做及理由：多人协作/原型/主组件实例联动（大工程）；贝塞尔节点/布尔运算/
+图片元素（需路径与图像引擎，留后续）；多页文档（画板已覆盖单文件多屏，
+多页会动全部持久化结构）；AI 生成（违离线纯标准库）。不学云锁定/按席位
+收费/广告会员。代码全自写，未复制上述项目代码/素材/模板。

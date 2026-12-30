@@ -1,4 +1,4 @@
-# 小狗设计 puppy-design v1.3.0
+# 小狗设计 puppy-design v1.4.0
 
 本地矢量/白板设计工具，纯标准库+tkinter，无广告、无会员、无账号，文件全在本机。
 
@@ -26,7 +26,11 @@
 - **DESIGN.md 设计系统（v1.3，学 awesome-design-md/Stitch）**：导入解析颜色角色/字体/字号阶梯/间距/圆角令牌并一键应用（引用令牌元素联动、背景同步）；把当前画布沉淀导出 9 节 DESIGN.md；3 套原创预设（清爽蓝/暖纸/深色专业）
 - **布局评审（v1.3，学 hallmark audit/taste-skill）**：WCAG 对比度真计算（文本 vs 下层填充/背景）、对齐近失、4px 间距网格、字号/颜色种类、越界、文本重叠、eyebrow 小标签，评分+逐条问题，只报告不改稿
 - **组件变体（v1.3，学 OpenUI 生成式 UI 的本地规则版）**：按钮/徽章/输入框/卡片 × 5 状态 × 3 尺寸共 60 种变体一键生成插入，可套设计系统角色色
-- GUI：工具栏分组、选中高亮、状态栏提示；CLI：demo/info/export/export-png/components/insert-component/search/tokens/arrange
+- **箭头绑定+肘形（v1.4，学 Excalidraw/tldraw）**：箭头两端绑元素归一化锚点，移动/对齐/翻转/均布/旋转自动跟随，删目标解绑不跳走、复制绑定随复制；肘形正交折线，选中 2 个一键连接
+- **画板 frame（v1.4，学 Figma/Penpot/Sketch/Canva）**：9 种尺寸预设（手机/平板/桌面/笔记本/幻灯片/方形/竖屏/横幅/A4），插入置底、拖动带内容、单画板 SVG/PNG 裁剪导出
+- **Flex 布局+Auto Layout（v1.4，学 Penpot/Figma/Sketch Stacks）**：文档内 flex 按顺序排布（换行/交叉轴对齐/主轴分布/padding，绑定同步）；独立 autolayout 引擎另有 hug/fill/stretch/约束缩放/等价 CSS
+- **菱形+CSS 检查导出（v1.4）**：菱形流程图形状；导出 CSS（令牌进 :root 变量、元素绝对定位类），颜色清单进 info
+- GUI：工具栏分组、选中高亮、状态栏提示；CLI：demo/info/list/export/export-png/components/insert-component/search/tokens/arrange/designmd/audit/variants/presets/connect/frames/flex/autolayout/css
 
 ## 用法
 ```bash
@@ -46,11 +50,19 @@ python puppy_design.py designmd import DESIGN.md out.json --project in.json
 python puppy_design.py audit in.json
 python puppy_design.py variants insert in.json button danger lg out.json
 python puppy_design.py presets apply in.json dark-pro out.json
+python puppy_design.py list out/demo.puppy-design.json
+python puppy_design.py connect in.json <起始id> <目标id> out.json --type elbow
+python puppy_design.py frames list
+python puppy_design.py frames add in.json out.json --preset phone
+python puppy_design.py frames export-svg in.json <画板id> frame.svg
+python puppy_design.py flex in.json out.json --direction row --gap 16 --wrap --container 700
+python puppy_design.py autolayout in.json out.json --direction row --gap 16 --css
+python puppy_design.py css in.json out.css
 python -m unittest discover -s tests -v
 ```
 
 ## 诚实短板
-单机单画布：无多人协作/原型交互；自动布局只有均布/网格整理（无容器式 Auto Layout）、设计令牌只有颜色/尺寸联动（无主题模式/别名引用链，见 RESEARCH）、
+单机单文件（画板分屏，无多页文档）：无多人协作/原型交互；自动布局为平铺排布（无容器嵌套树/主轴 fill 进文档内 flex，独立引擎有）、箭头绑定不做避障绕线、设计令牌只有颜色/尺寸联动（无主题模式/别名引用链，见 RESEARCH）、
 组件是「插入即独立副本」无主组件联动更新（变体为生成式插入，非实例联动）、DESIGN.md 解析只认常见表格/列表/CSS变量写法（散文描述不解析）、评审只算可计算项不判审美、无贝塞尔/布尔运算/图片元素、
 PNG 文本只画占位框（无字体引擎）、椭圆旋转在 GUI 用多边形近似、
 GUI 未在 Windows/macOS 真机验证（Linux Xvfb 冒烟过）。

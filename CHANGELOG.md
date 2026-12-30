@@ -1,5 +1,22 @@
 # 更新日志
 
+## v1.4.0（2026-12-23 晚轮）
+广搜 Figma/Penpot 2.20/Excalidraw/tldraw/Canva/Sketch 2026.4/Lunacy/Graphite/
+Inkscape 逐家抽优点落地（见 RESEARCH.md 本轮追加），含助手五同轮 autolayout
+引擎（见下方其记录）：
+- 箭头绑定+肘形路由：归一化锚点、移动/对齐/翻转/均布/旋转全跟随、删目标
+  解绑不跳走、复制绑定重映射；connect 一键连接，SVG/PNG/GUI 同步。
+- 画板 frame：9 种尺寸预设（手机/平板/桌面/幻灯片/方形/竖屏/横幅/A4 等）、
+  插入置底不盖内容、拖动带内容、单画板 SVG/PNG 裁剪导出。
+- Flex 布局（文档内，顺序/换行/对齐/分布/padding，绑定同步）+ 菱形元素 +
+  CSS 检查导出（令牌变量+定位类）+ 颜色清单；CLI list/connect/frames/flex/css。
+- 自检修复：画板后插入盖住内容（改置底，PNG 像素验证）。
+- 测试 58 → 80 个全过（+助手五 autolayout 5 + 本轮 v14 17）；CLI 真跑
+  demo/list/connect/frames/flex/css/autolayout，GUI Xvfb 冒烟过。
+
+## 本轮优化（2026-12-23晚，不升版）
+- 新模块 designcore/autolayout.py：Auto Layout(row/col/gap/padding/justify/align/wrap/hug/fill)+约束缩放+CSS导出；CLI autolayout
+
 ## v1.3.0（2026-12-23）
 广搜 awesome-design-md/OpenUI/taste-skill/hallmark 逐家抽优点落地
 （见 RESEARCH.md 本轮追加），新模块 designcore/designmd.py：
