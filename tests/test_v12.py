@@ -4,7 +4,7 @@ from designcore.core import Document, Viewport, VERSION, minimap_layout
 from designcore.png_export import render, parse_color
 
 class V12(unittest.TestCase):
-    def test_version(self): self.assertEqual(VERSION, "1.3.0")
+    def test_version(self): self.assertEqual(VERSION, "1.4.0")
     def test_hidden_locked_not_selectable_or_exported(self):
         d = Document(); a = d.add("rect", 0, 0, 100, 100, text="藏", fill="#ff0000")
         b = d.add("rect", 200, 0, 100, 100, text="锁")

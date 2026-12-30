@@ -186,7 +186,7 @@ class CompatT(unittest.TestCase):
         d = Document.from_dict(old)
         self.assertEqual(d.elements[0]["rotation"], 0)
         self.assertIsNone(d.elements[0]["group_id"])
-        self.assertEqual(VERSION, "1.3.0")
+        self.assertEqual(VERSION, "1.4.0")
     def test_demo_has_component_and_rotation(self):
         from designcore.core import demo_document
         d = demo_document()
